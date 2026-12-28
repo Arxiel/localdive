@@ -167,7 +167,11 @@ def through_bar(wish: dict[str, Any]) -> None:
 
 
 def through_talk_key(wish: dict[str, Any]) -> None:
-    """Run the real bar, session and talk key. Only the microphone and the models are fakes."""
+    """Run the real bar, session and talk key. Only the microphone and the models are fakes.
+
+    wish["listen"] is the listen mode. With "always" the microphone is quiet until the file
+    wish["speak"] exists, then delivers one second of speech and is quiet again.
+    """
     import numpy as np
 
     from localdive import api, hotkeys, report
@@ -177,12 +181,15 @@ def through_talk_key(wish: dict[str, Any]) -> None:
     from localdive.voice.audio import BLOCK, SAMPLE_RATE
     from localdive.voice.setup import VoiceSetup
 
+    always = wish["listen"] == "always"
+
     class Microphone:
-        """Delivers a steady sound at the pace of a real device."""
+        """Delivers sound at the pace of a real device."""
 
         def __init__(self, on_block: Callable[[Any], None], device: object = None) -> None:
             self._on_block = on_block
             self._closed = threading.Event()
+            self._speech = round(SAMPLE_RATE / BLOCK)  # One second, in blocks.
 
         def open(self) -> None:
             self._closed = threading.Event()
@@ -193,7 +200,16 @@ def through_talk_key(wish: dict[str, Any]) -> None:
 
         def _run(self, closed: threading.Event) -> None:
             while not closed.wait(BLOCK / SAMPLE_RATE):
-                self._on_block(np.full(BLOCK, 0.1, np.float32))
+                self._on_block(np.full(BLOCK, self._level(), np.float32))
+
+        def _level(self) -> float:
+            if not always:
+                return 0.1
+            if self._speech and Path(wish["speak"]).exists():
+                self._speech -= 1
+                return 0.1
+            # Faint noise, because digital silence is reported as a broken microphone.
+            return 1e-4
 
     class Utterance:
         def feed(self, samples: Any) -> str:
@@ -207,10 +223,10 @@ def through_talk_key(wish: dict[str, Any]) -> None:
             return Utterance()
 
     class Detector:
-        """Hears speech all the time, so only the talk key decides what is a sentence."""
+        """Tells loud from faint. With push to talk every block is loud."""
 
         def is_speech(self, block: Any) -> bool:
-            return True
+            return bool(np.abs(block).max() > 0.01)
 
         def reset(self) -> None: ...
 
@@ -229,7 +245,7 @@ def through_talk_key(wish: dict[str, Any]) -> None:
 
     config = profile_config("balanced")
     config["brain"] = {}
-    config["listen"]["mode"] = "push_to_talk"
+    config["listen"]["mode"] = wish["listen"]
     config["reply"]["voice"] = False
     config["language"] = "en"
     # A plain object has none of the methods of a model, so a request that needs one fails.
